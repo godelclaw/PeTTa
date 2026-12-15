@@ -22,46 +22,22 @@ constrain_args(In, Out, Goals) :- constrain_list(In, Out, Goals).
 constrain_list(In, Out, Goals) :- maplist(constrain_args, In, Out, NestedGoalsList),
                                   flatten(NestedGoalsList, Goals), !.
 
-%Flatten (= Head Body) MeTTa function into Prolog Clause:
-translate_clause(Input, (Head :- BodyConj)) :- translate_clause(Input, (Head :- BodyConj), true).
-translate_clause(Input, (Head :- BodyConj), ConstrainArgs) :-
-                                               Input = [=, [F|Args0], BodyExpr],
-                                               ( ConstrainArgs -> maplist(constrain_args, Args0, Args1, GoalsA),
-                                                                  flatten(GoalsA,GoalsPrefix)
-                                                                ; Args1 = Args0, GoalsPrefix = [] ),
-                                               length(Args0, SourceArity),
-                                               read_obs(body_mode(F, SourceArity), BodyMode),
-                                               ( BodyMode == held
-                                                 -> GoalsBody = [],
-                                                    ExpOut = BodyExpr
-                                                  ; translate_expr(BodyExpr, GoalsBody, ExpOut) ),
-                                               (  nonvar(ExpOut), ExpOut = partial(Base,Bound),
-                                                  atom(Base), length(Bound, N),
-                                                  read_obs(eta_target(Base, N), EtaTarget),
-                                                  EtaTarget = some(Arity)
-                                               -> M is (Arity - N) - 1,
-                                                  length(ExtraArgs, M), append(Bound, ExtraArgs, CallInArgs),
-                                                  CallN is N + M,
-                                                  read_obs(call_goal(Base, CallN), GoalTemplate),
-                                                  instantiate_call_goal(GoalTemplate, Base, CallInArgs, Out, Goal),
-                                                  append(GoalsBody,[Goal],FinalGoals), append(Args1,ExtraArgs,HeadArgs)
-                                               ; FinalGoals= GoalsBody , HeadArgs = Args1, Out = ExpOut ),
-                                               append(HeadArgs, [Out], FinalArgs),
-                                               Head =.. [F|FinalArgs],
-                                               length(FinalArgs, CompiledArity),
-                                               (arity(F, CompiledArity) -> true ; assertz(arity(F, CompiledArity))),
-                                               append(GoalsPrefix, FinalGoals, Goals),
-                                               goals_list_to_conj(Goals, BodyConj).
-
-%Native procedures keep their existing primary arity (notably / and yall's
-%extra / arities). A MeTTa function with several larger arities stays partial.
-eta_mode(F, native) :- native_function(F), \+ equation_arity(F, _, _),
-                      \+ pending_signature(F, _, _), !.
-eta_mode(_, source).
-
-eta_expansion_arity(F, N, A) :-
-    findall(M, (arity(F, M), M > N + 1), Ms), sort(Ms, [A|Rest]),
-    ( Rest == [] -> true ; eta_mode(F, native) ).
+% The equation head fixes the arity. A partial application in the result
+% is a value of this call. Re-entering the creator on each application would
+% repeat its choices and effects.
+translate_clause(Input, Clause) :- translate_clause(Input, Clause, true).
+translate_clause([=, [F|Args], Body], (Head :- Conj), Constrain) :-
+    ( Constrain -> maplist(constrain_args, Args, Inputs, Tests), flatten(Tests, Prefix)
+    ; Inputs = Args, Prefix = [] ),
+    length(Args, N),
+    read_obs(body_mode(F,N), Mode),
+    ( Mode == held -> BodyGoals = [], Out = Body
+    ; translate_expr(Body, BodyGoals, Out) ),
+    append(Inputs, [Out], All),
+    Head =.. [F|All],
+    A is N+1, ( arity(F,A) -> true ; assertz(arity(F,A)) ),
+    append(Prefix, BodyGoals, Goals),
+    goals_list_to_conj(Goals, Conj).
 
 callable_dispatch(F, N, Value) :-
     ( \+ fun(F)

@@ -1,9 +1,7 @@
-; A body that is a partial application of a builtin completes it with the
-; builtin's arity. library(yall) also defines `/` with arities 4 to 9, so the
-; arity used must not depend on the order the arities were registered in.
+; State both helpers’ arities explicitly, including the argument to division.
 
-(= (div10) (/ 10))
-(= (inc) (+ 1))
+(= (div10 $d) (/ 10 $d))
+(= (inc $n) (+ 1 $n))
 
 !(test (div10 2)
        5)

@@ -1,10 +1,10 @@
 ; A declaration describes calls with at most as many arguments as it has inputs.
-; A function whose body is a partial application takes its further arguments directly.
-(: pu (-> Number %Undefined%))
-(= (pu $x) (+ $x))
+; These helpers take exactly the arguments in their heads.
+(: pu (-> Number %Undefined% %Undefined%))
+(= (pu $x $y) (+ $x $y))
 
-(: cur (-> Number (-> Number Number)))
-(= (cur $x) (+ $x))
+(: cur (-> Number Number Number))
+(= (cur $x $y) (+ $x $y))
 
 ; With declarations of two arities, each call uses the declarations that fit it.
 (: md (-> Number Number))

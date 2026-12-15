@@ -69,6 +69,36 @@ as run-time data, its free variables can already belong to the caller.
 It preserves these cells. Use `sealed` inside the lambda to copy selected
 variables on each invocation.
 
+### Returning a function
+
+The equation head specifies how many inputs the function takes. Supplying
+too few gives a partial application. An unsupported extra input produces an
+arity error before the function body runs.
+
+```metta
+(= (add-to $k $x) (+ $k $x))
+!(add-to 7 1)
+!(let $f (add-to 7) (Both ($f 1) ($f 2)))
+```
+
+These queries give `8` and `(Both 8 9)`. To perform work or make a choice
+when creating the function, return a callable value explicitly.
+
+```metta
+(= (choose-offset) (+ 1))
+(= (choose-offset) (+ 10))
+!(let $f (choose-offset) (Both ($f 1) ($f 2)))
+```
+
+There are two answers, `(Both 2 3)` and `(Both 11 12)`. Both calls in
+each answer use the same choice. A choice inside the returned function
+can still be made independently each time.
+
+Older versions could add input positions to a definition when its body
+returned a partial. For `(= (inc) (+ 1))`, write `((inc) 2)` to apply
+the result. To keep the call `(inc 2)`, write `(= (inc $x) (+ 1 $x))`
+and give any declaration the same inputs as the head.
+
 ### List shape and term text
 
 `get-metatype` reports `Expression` for a finite outer list ending in `()`.

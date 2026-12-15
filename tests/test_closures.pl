@@ -76,4 +76,64 @@ test(sealed_keeps_a_preexisting_constraint) :-
              !(let $f (|-> ($x) (sealed ($t) (let $t $x $t))) (pair ($f 1) ($f 2)))", Results),
     assertion(Results == [[pair,1,2]]).
 
+test(maker_choice_is_shared_across_calls) :-
+    program("(= (cl_choose $k) (|-> ($x) (left $k $x)))
+             (= (cl_choose $k) (|-> ($x) (right $k $x)))
+             !(let $f (cl_choose 7) (pair ($f 1) ($f 2)))", Results),
+    msort(Results, Sorted),
+    assertion(Sorted == [[pair,[left,7,1],[left,7,2]],[pair,[right,7,1],[right,7,2]]]).
+
+test(pure_partials_also_choose_once) :-
+    program("(= (cl_offset) (+ 1)) (= (cl_offset) (+ 10))
+             !(let $f (cl_offset) (pair ($f 1) ($f 2)))", Results),
+    msort(Results, Sorted), assertion(Sorted == [[pair,2,3],[pair,11,12]]).
+
+test(duplicate_makers_retain_multiplicity) :-
+    program("(= (cl_equal $k) (|-> ($x) (+ $k $x)))
+             (= (cl_equal $k) (|-> ($x) (+ $k $x)))
+             !(let $f (cl_equal 7) (pair ($f 1) ($f 2)))", Results),
+    assertion(Results == [[pair,8,9],[pair,8,9]]).
+
+test(the_body_can_still_choose_independently) :-
+    program("(= (cl_actions $k) (|-> ($x) (superpose ((left $x) (right $k)))))
+             !(let $f (cl_actions 7) (pair ($f 1) ($f 2)))", Results),
+    msort(Results, Sorted),
+    assertion(Sorted == [[pair,[left,1],[left,2]], [pair,[left,1],[right,7]],
+                         [pair,[right,7],[left,2]], [pair,[right,7],[right,7]]]).
+
+test(creation_and_body_effects) :-
+    program("(= (cl_build $k) (let $u (add-atom &self (cl_built $k))
+                            (|-> ($x) (let $v (add-atom &self (cl_called $x)) (+ $k $x)))))
+             !(let $f (cl_build 7) (pair ($f 1) ($f 2)))
+             !(let $f (cl_build 8) unused)
+             !(collapse (match &self (cl_built $k) $k))
+             !(collapse (match &self (cl_called $x) $x))", [Pair,Unused,Built,Called]),
+    assertion(Pair == [pair,8,9]), assertion(Unused == unused),
+    msort(Built,B), msort(Called,C),
+    assertion(B == [7,8]), assertion(C == [1,2]).
+
+test(an_extra_argument_does_not_enter_the_shorter_body) :-
+    program("(= (cl_side $k) (let $u (add-atom &self cl_ran) (|-> ($x) (+ $k $x))))
+             !(catch (cl_side 7 9))
+             !(collapse (match &self cl_ran cl_ran))
+             !((cl_side 7) 9)
+             !(collapse (match &self cl_ran cl_ran))", Results),
+    assertion(Results == [['Error',domain_error(function_input_arities(cl_side,[1]),2),none],
+                          [],16,[cl_ran]]).
+
+test(zero_argument_closure_requires_invocation) :-
+    program("(= (cl_thunk $k) (|-> () (let $u (add-atom &self cl_tick) $k)))
+             !(let $f (cl_thunk 7) unused)
+             !(collapse (match &self cl_tick cl_tick))
+             !((cl_thunk 8))
+             !(collapse (match &self cl_tick cl_tick))", Results),
+    assertion(Results == [unused,[],8,[cl_tick]]).
+
+test(flat_and_grouped_calls_can_select_different_equations) :-
+    program("(= (cl_select $k) (|-> ($x) (+ $k $x)))
+             (= (cl_select $k $x) direct)
+             !(cl_select 7 9)
+             !((cl_select 7) 9)", Results),
+    assertion(Results == [direct,16]).
+
 :- end_tests(closures).

@@ -54,10 +54,6 @@ observe(body_mode(F, N), Mode) :-
     ( declared_output_type(F, N, 'Atom') -> Mode = held ; Mode = evaluated ).
 observe(pattern_callable(F), IsCallable) :-
     ( fun(F) -> IsCallable = true ; IsCallable = false ).
-observe(eta_target(F, N), Target) :-
-    ( eta_expansion_arity(F, N, Arity) -> Target = some(Arity) ; Target = none ).
-observe(call_goal(F, N), Template) :-
-    call_goal_template(F, N, Template).
 observe(rule_dispatch(F, N), Value) :-
     ( rule_expands(F, N)
       -> rule_arg_types(F, N, ArgTypes),
@@ -200,7 +196,7 @@ refresh_users(F, Path) :-
 % Rebuild a whole predicate in clause order; publication and its metadata are
 % one transaction. Never inspect native or imported clauses with clause/3.
 recompile_function(F) :-
-    % Source records preserve order even when clauses move between arities.
+    % Reinstall in source order. The equation head determines the arity.
     findall(Ref-Term, ( Term = [=, [F|_], _], translated_from(Ref, Term),
                        clause(H, _, Ref), functor(H, F, A), user_dynamic_head(F, A, H) ), Pairs),
     findall(A, equation_arity(F, A, _), OldArities),

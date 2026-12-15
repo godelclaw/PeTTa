@@ -80,14 +80,14 @@ test(hoisted_calls_have_data_fallback_until_the_equation_arrives) :-
     program("!(do_forward 5) (= (do_forward $x) (+ $x 1)) !(do_forward 5)",Results),
     assertion(Results==[[do_forward,5],6]).
 
-test(eta_expansion_retires_the_provisional_source_arity) :-
+test(a_returned_callable_keeps_the_written_arity) :-
     program("(= (do_eta_pair $x $y) (pair $x $y))
              (= (do_eta_make $x) (do_eta_pair $x))
              !((do_eta_make 1) 2)",Results),
     assertion(Results==[[pair,1,2]]),
-    assertion(user:arity(do_eta_make,3)),assertion(\+user:arity(do_eta_make,2)).
+    assertion(user:arity(do_eta_make,2)),assertion(\+user:arity(do_eta_make,3)).
 
-test(eta_partial_application_through_a_variable_ignores_obsolete_predicates) :-
+test(apply_a_returned_partial_through_a_variable) :-
     program("(= (do_eta_apply $f $x) ($f $x))
              (= (do_eta_indirect_pair $x $y) (pair $x $y))
              (= (do_eta_indirect_make $x) (do_eta_indirect_pair $x))
@@ -107,11 +107,11 @@ test(late_runtime_multi_arity_recovers_a_previously_overapplied_caller) :-
     program("!(add-atom &self (= (do_runtime_target $x $y) (+ $x $y)))",_),
     program("!(do_runtime_reader)",Results),assertion(Results==[3]).
 
-test(eta_arity_changes_propagate_through_existing_callers) :-
+test(returning_a_partial_can_change_to_returning_a_value) :-
     program("(= (do_transitive_f $x $y) (+ $x $y))
              (= (do_transitive_g $x) (do_transitive_f $x))
              (= (do_transitive_r) (do_transitive_g 1))
-             !(do_transitive_r 2)",Before),assertion(Before==[3]),
+             !((do_transitive_r) 2)",Before),assertion(Before==[3]),
     program("!(add-atom &self (= (do_transitive_f $x) (+ $x 100)))
              !(do_transitive_g 1) !(do_transitive_r)",After),assertion(After==[true,101,101]).
 
@@ -119,7 +119,7 @@ test(removing_and_restoring_one_arity_changes_complete_and_partial_callers) :-
     program("(= (do_resize_f $x) (+ $x 100)) (= (do_resize_f $x $y) (+ $x $y))
              (= (do_resize_g $x) (do_resize_f $x))
              (= (do_resize_r) (do_resize_g 1)) !(do_resize_r)",Before),assertion(Before==[101]),
-    program("!(remove-atom &self (= (do_resize_f $x) (+ $x 100))) !(do_resize_r 2)",Middle),
+    program("!(remove-atom &self (= (do_resize_f $x) (+ $x 100))) !((do_resize_r) 2)",Middle),
     assertion(Middle==[true,3]),
     program("!(add-atom &self (= (do_resize_f $x) (+ $x 100))) !(do_resize_r)",After),
     assertion(After==[true,101]).
@@ -193,7 +193,7 @@ test(a_zero_capture_lambda_arity_change_keeps_its_creator_and_handle) :-
     once(user:do_zero_maker(Now)),assertion(Now==Handle),
     lambda_names(After),assertion(After==Before),
     findall(R,user:translated_from(R,[=,[do_zero_maker],_]),SameRefs),assertion(SameRefs==Refs),
-    findall(R,user:reduce([Handle,1,2],R),Answers),assertion(Answers==[[pair,1,2]]).
+    findall(R,(user:reduce([Handle,1],Partial),user:reduce([Partial,2],R)),Answers),assertion(Answers==[[pair,1,2]]).
 
 test(an_existing_lambda_survives_removal_and_a_new_callee_arity) :-
     program("(= (do_closure_target $x) (+ $x 1))",_),
@@ -285,7 +285,7 @@ test(same_arity_remove_readd_does_not_recompile_an_untyped_complete_caller) :-
     assertion(Results==[true,true,9]),
     findall(Ref,user:translated_from(Ref,[=,[do_reuse_reader],_]),After),assertion(After==Before).
 
-test(eta_choice_is_independent_of_multi_arity_declaration_order) :-
+test(returned_partial_works_in_either_declaration_order) :-
     program("(= (do_eta_reverse_make $x) (do_eta_reverse_target $x))
              (= (do_eta_reverse_target $x $y $z) (triple $x $y $z))
              (= (do_eta_reverse_target $x $y) (pair $x $y))
@@ -309,7 +309,7 @@ test(adding_source_at_an_existing_native_arity_refreshes_partial_callers) :-
     assertz(user:do_native_eta(X,Y,[two,X,Y])),
     program("!(import_prolog_function do_native_eta)
              (= (do_native_eta_reader) (do_native_eta))
-             !(do_native_eta_reader 7)",Before),
+             !((do_native_eta_reader) 7)",Before),
     assertion(last(Before,[one,7])),
     program("!(add-atom &self (= (do_native_eta $x) (source $x)))
              !((do_native_eta_reader) 7 8)",After),
@@ -395,7 +395,7 @@ test(native_implementation_replaces_a_retired_source_arity_without_data_answers)
     user:import_prolog_function(do_native_reopened,true),
     findall(R,user:reduce([do_native_reopened,1],R),Results),assertion(Results==[42]).
 
-test(same_file_caller_above_an_eta_expanding_function_refreshes) :-
+test(same_file_caller_above_a_partial_creator_refreshes) :-
     program("(= (do_eta_early_caller) ((do_eta_early_mk 1) 2))
              (= (do_eta_early_mk $x) (do_eta_early_pair $x))
              (= (do_eta_early_pair $x $y) (pair $x $y))
@@ -403,16 +403,17 @@ test(same_file_caller_above_an_eta_expanding_function_refreshes) :-
     assertion(Results==[[pair,1,2]]).
 
 
-test(cyclic_eta_interface_change_is_rejected_and_rolled_back) :-
+test(a_recursive_reference_preserves_both_written_arities) :-
     program("(= (do_cycle_f $x) (do_cycle_g $x)) !(do_cycle_f 7)",Before),
     assertion(Before==[[do_cycle_g,7]]),
-    catch(program("!(add-atom &self (= (do_cycle_g $x $y) (do_cycle_f $x)))",_),Error,true),
-    assertion(nonvar(Error)),
-    assertion(Error=error(domain_error(finite_application_interface,_),_)),
-    assertion(\+user:fun(do_cycle_g)),
-    program("!(do_cycle_f 7)",After),
-    assertion(After==[[do_cycle_g,7]]).
-
+    program("!(add-atom &self (= (do_cycle_g $x $y) (do_cycle_f $x)))
+             !(do_cycle_f 7)",After),
+    assertion(After==[true,partial(do_cycle_g,[7])]),
+    assertion(user:arity(do_cycle_f,2)), assertion(\+user:arity(do_cycle_f,3)),
+    assertion(user:arity(do_cycle_g,3)), assertion(\+user:arity(do_cycle_g,2)),
+    program("!(remove-atom &self (= (do_cycle_g $x $y) (do_cycle_f $x)))
+             !(do_cycle_f 7)",Restored),
+    assertion(Restored==[true,[do_cycle_g,7]]).
 
 test(arityless_registered_function_returns_partial_until_arity_is_defined) :-
     user:register_fun(do_arityless_fn),
@@ -420,7 +421,7 @@ test(arityless_registered_function_returns_partial_until_arity_is_defined) :-
              (= (do_arityless_eta) (do_arityless_fn 10))
              !(add-atom &self (= (do_arityless_fn $a $b) (+ $a $b)))
              !((do_arityless_caller 10) 20)
-             !(do_arityless_eta 20)",Results),
+             !((do_arityless_eta) 20)",Results),
     assertion(Results==[true,30,30]).
 
 
@@ -437,7 +438,7 @@ test(non_silent_file_load_prints_compiled_clauses_when_caller_refresh_occurs) :-
     assertion(sub_string(Printed,_,_,_,"do_loud_mk")).
 
 
-test(captured_lambda_arity_change_refreshes_its_eta_expanded_creator) :-
+test(late_partial_in_a_captured_lambda_preserves_its_creator) :-
     program("(= (do_capture_make $n) (|-> ($x) (do_capture_late $n $x)))
              !((do_capture_make 1) 2)",Before),
     assertion(Before==[[do_capture_late,1,2]]),
@@ -575,15 +576,15 @@ test(held_atom_argument_does_not_run_translator_rule_at_compile_time) :-
              !(do_held_caller)", Results),
     assertion(Results == [true, true, 0, [do_held_rule, 42]]).
 
-test(eta_expanded_caller_uses_late_memoize_dispatch) :-
+test(returned_partial_uses_late_memoize_dispatch) :-
     program("!(import! &self (library lib_memo))
              !(bind! do_ememo_ticks (new-state 0))
              (= (do_ememo_slow $x $y)
                 (let $_ (change-state! do_ememo_ticks (+ (get-state do_ememo_ticks) 1)) (+ $x $y)))
              (= (do_ememo_wrap $x) (do_ememo_slow $x))
              !(memoize do_ememo_slow)
-             !(do_ememo_wrap 3 4)
-             !(do_ememo_wrap 3 4)
+             !((do_ememo_wrap 3) 4)
+             !((do_ememo_wrap 3) 4)
              !(get-state do_ememo_ticks)", Results),
     assertion(append(_, [7, 7, 1], Results)).
 
