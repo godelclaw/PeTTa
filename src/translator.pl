@@ -634,10 +634,17 @@ value_type_matches(V, checked(T)) :-
 
 % A numeric literal always has type Number. A symbol can also have that
 % type by declaration, so the general check is still required on a miss.
+% A closure whose code enforces the exact requested arrow already carries
+% its evidence. A further partial still needs the checks on supplied values.
 ground_type_check(V, T, Goal) :-
     Check = ( ground(V) -> ('get-type'(V,T) -> true ; 'get-metatype'(V,T))
             ; unique_type_match(V,T) ),
-    ( T == 'Number' -> Goal = (number(V) -> true ; Check) ; Goal = Check ).
+    ( T == 'Number' ->
+        ( number(V) -> Goal = true ; Goal = (number(V) -> true ; Check) )
+    ; ground(T), T = [->|_] ->
+        Goal = (nonvar(V), V = partial(F,Captured), atom(F), is_list(Captured),
+                length(Captured, K), guarded_lambda(F,K,T) -> true ; Check)
+    ; Goal = Check ).
 
 unique_type_match(V, T) :-
     findall(V, ('get-type'(V, T) *-> true ; 'get-metatype'(V, T)), Vs0),
