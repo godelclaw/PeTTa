@@ -121,7 +121,8 @@ rule_arg_types(F, N, ArgTypes) :-
 
 %Print compiled clause:
 maybe_print_compiled_clause(_, _, _) :- silent(true), !.
-maybe_print_compiled_clause(Label, FormTerm, Clause) :-
+maybe_print_compiled_clause(F, FormTerm, Clause) :-
+    format(atom(Label), "metta lambda (~w)", [F]),
     swrite(FormTerm, FormStr),
     format("\e[33m-->  ~w  -->~n\e[36m~w~n\e[33m--> prolog clause -->~n\e[32m", [Label, FormStr]),
     portray_clause(current_output, Clause),
@@ -395,16 +396,12 @@ translate_special_form(HV, T, GsH, Goals, Out, Evidence, Form) :-
              append(GsH, CleanConjs, GsMid),
              append(GsMid, [include([XVar]>>(CondConj, CondGoal), L, Out)], Goals)
         ; HV == '|->', T = [Args, Body] -> Form = special, next_lambda_name(F),
-                                           % find free (non-argument) variables in Body
-                                           term_variables(Body, AllVars),
-                                           term_variables(Args, ArgVars),
-                                           exclude({ArgVars}/[V]>>memberchk_eq(V, ArgVars), AllVars, FreeVars),
+                                           lambda_captures(Args, Body, FreeVars),
                                            append(FreeVars, Args, FullArgs),
                                            % compile clause with all bound + free vars
                                            Lambda = [=, [F|FullArgs], Body],
                                            install_lambda(Lambda, Clause),
-                                           format(atom(Label), "metta lambda (~w)", [F]),
-                                           maybe_print_compiled_clause(Label, ['|->', Args, Body], Clause),
+                                           maybe_print_compiled_clause(F, ['|->', Args, Body], Clause),
                                            % emit closure capturing the environment (free vars)
                                            ( FreeVars == [] -> Out = F
                                                              ; Out = partial(F, FreeVars) ),
@@ -540,10 +537,13 @@ type_spec(T, checked(T)).
 unchecked_spec(atom).
 unchecked_spec(unchecked).
 
+held_by_all(Chains, I) :-
+    forall(member(chain(Specs,_), Chains), (nth0(I,Specs,Spec), Spec == atom)).
+
 %Each argument is evaluated once and steps the surviving declaration chains in place:
 translate_args_chain([], _, _, _, Chains, Seen, Seen, [], [], Chains).
 translate_args_chain([A|As], I, GroundChains, Chains0, InChains, Seen0, SeenFinal, Gs, [AV|AVs], OutChains) :-
-    ( forall(member(chain(ArgSpecs, _), Chains0), ( nth0(I, ArgSpecs, Spec), Spec == atom ))
+    ( held_by_all(Chains0, I)
       -> AV = A, GsA = []
        ; translate_expr(A, GsA, AV) ),
     ( Seen0 == [] -> Seen1 = AV ; Seen1 = [AV|Seen0] ),
@@ -750,9 +750,73 @@ build_hyperpose_branches([E|Es], [(Goal, Res)|Bs]) :- translate_expr_to_conj(E, 
 hyperpose_runtime(Exprs, Out) :- is_list(Exprs),
                                  concurrent_and(member(Expr, Exprs), eval(Expr, Out)).
 
-%Like membercheck but with direct equality rather than unification
-memberchk_eq(V, [H|_]) :- V == H, !.
-memberchk_eq(V, [_|T]) :- memberchk_eq(V, T).
+% Each clause invocation gets fresh variables. Pass only cells shared with
+% the enclosing form into its generated head, in order of first free use.
+% An eval of run-time data has no enclosing source. Its free variables are
+% existing cells, even when unbound.
+:- use_module(library(assoc), [list_to_assoc/2, get_assoc/3]).
+
+lambda_captures(Args, Body, Captures) :-
+    lambda_free(Args, Body, Free),
+    ( Free == [] -> Captures = []
+    ; nb_current(petta_translation, unit(Head, Source, _, Locals))
+      -> ( var(Locals) -> unit_locals(Head, Source, Locals) ; true ),
+         exclude(scope_member(Locals), Free, Captures)
+    ; Captures = Free ).
+
+% Compute once per source unit, only if a lambda needs it. In this view a
+% lambda contributes each free variable once. Direct uses count twice so
+% that only a name private to one child lambda can be a singleton.
+unit_locals(Head, Source, Locals) :-
+    scope_view(Source, View, _),
+    term_singletons(unit(Head,Head,View), Singletons),
+    scope_set(Singletons, Locals).
+
+% Small sets are common. Index larger ones once, keeping the order of the
+% original variable list for the generated clause.
+scope_set([], empty) :- !.
+scope_set([X], one(X)) :- !.
+scope_set(Vars, many(Tree)) :-
+    maplist(scope_key, Vars, Keys), list_to_assoc(Keys, Tree).
+
+scope_key(V, V-true).
+scope_member(one(X), V) :- V == X.
+scope_member(many(Tree), V) :- get_assoc(V, Tree, _).
+
+lambda_free(Args, Body, Free) :-
+    scope_view(Body, View, _),
+    term_variables(View, All),
+    term_variables(Args, Params),
+    scope_set(Params, Bound), exclude(scope_member(Bound), All, Free).
+
+% Only executable lambda parameters shadow names. Quotation, stored data
+% and Atom inputs keep their original variables, even in lambda-shaped data.
+scope_view(Term, View, Found) :-
+    ( var(Term) -> View = cell(Term, Term)
+    ; Term = [H|T], is_list(T)
+      -> ( H == '|->', T = [Args,Body] -> Found = true, lambda_free(Args,Body,View)
+         ; (H == quote ; H == eval), T = [_] -> View = data(T,T)
+         ; (H == 'add-atom' ; H == 'remove-atom'), T = [S,A]
+           -> scope_view(S, SV, Found), View = stored(SV,A,A)
+         ; H == match, T = [S,P,B]
+           -> scope_view(S, SV, Found), scope_view(B, BV, Found), View = match(SV,P,P,BV)
+         ; scope_view(H, Op, Found),
+           maplist(scope_child(Nested), T, Views),
+           ( var(Nested) -> View = [Op|Views]
+           ; Found = true, scope_inputs(H, T, Views, Inputs), View = [Op|Inputs] ) )
+    ; View = Term ).
+
+scope_child(Found, Term, View) :- scope_view(Term, View, Found).
+
+scope_inputs(F, Args, Views, Inputs) :-
+    ( atom(F), length(Args, N), read_obs(scope_held(F,N), Held), Held \== []
+      -> scope_inputs(Args, Views, 0, Held, Inputs)
+    ; Inputs = Views ).
+
+scope_inputs([], [], _, _, []).
+scope_inputs([A|As], [V|Vs], I, Held, [X|Xs]) :-
+    ( Held = [I|Rest] -> X = data(A,A) ; X = V, Rest = Held ),
+    J is I+1, scope_inputs(As,Vs,J,Rest,Xs).
 
 %Generate a readable name, with a shared counter for lambdas compiled in workers:
 next_lambda_name(Name) :- flag(lambda_counter, Prev, Prev + 1),

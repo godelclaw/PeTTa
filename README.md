@@ -47,6 +47,28 @@ Code runs as it was translated, and every call is a fresh start:
 Use `(eval (f))` to translate an occurrence after `f` is defined. See the
 [runnable example](examples/callquoteevalreduce.metta).
 
+### Variables in a lambda
+
+Each invocation of `|->` has its own parameters and its own variables
+private to the body. The temporary `$y` below can therefore be 8 on the
+first call and 9 on the second.
+
+```metta
+!(let $k 7
+   (let $f (|-> ($x) (let $y (+ $k $x) $y))
+     (Both ($f 1) ($f 2))))
+```
+
+A free name used elsewhere in the same form is shared, even when a
+sibling lambda supplies the other use or the binding arrives later.
+Repeated names within one invocation still unify. An inner lambda that
+escapes keeps the bindings of the invocation that created it.
+
+Quoted or stored syntax remains data. When `eval` receives an open lambda
+as run-time data, its free variables can already belong to the caller.
+It preserves these cells. Use `sealed` inside the lambda to copy selected
+variables on each invocation.
+
 ### List shape and term text
 
 `get-metatype` reports `Expression` for a finite outer list ending in `()`.

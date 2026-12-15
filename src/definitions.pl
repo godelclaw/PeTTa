@@ -14,14 +14,21 @@
            program_generation/1.
 program_generation(0).
 
+% The unit owns both its observations and its (lazy) lexical analysis.
+% Queries have no stored dependencies. A nested translation gets a fresh unit.
+:- meta_predicate translating(+, 0).
+translating(Unit, Goal) :-
+    ( nb_current(petta_translation, Previous) -> true ; Previous = '$absent' ),
+    setup_call_cleanup(nb_linkval(petta_translation, Unit), once(Goal),
+        ( Previous == '$absent' -> nb_delete(petta_translation)
+        ; nb_linkval(petta_translation, Previous) )).
+
 compile_equation(Term, Clause, Uses) :-
-    ( nb_current(petta_translation_uses, Previous) -> true ; Previous = '$absent' ),
+    copy_term(Term, Input),
     Box = uses([]),
-    setup_call_cleanup(nb_linkval(petta_translation_uses, Box),
-        ( copy_term(Term, Input), once(translate_clause(Input, Clause)),
-          arg(1, Box, Raw), sort(Raw, Uses) ),
-        ( Previous == '$absent' -> nb_delete(petta_translation_uses)
-        ; nb_linkval(petta_translation_uses, Previous) )).
+    Input = [=, Head, Body],
+    translating(unit(Head, Body, Box, _), translate_clause(Input, Clause)),
+    arg(1, Box, Raw), sort(Raw, Uses).
 
 % Single shared compile-time observation interface. Translation consumes the
 % value returned by observe/2 through read_obs/2; refresh validates recorded
@@ -34,7 +41,7 @@ read_obs(Key, Value) :-
     remember_obs(Key, Value).
 
 remember_obs(Key, Value) :-
-    ( nb_current(petta_translation_uses, Box), Box = uses(_),
+    ( nb_current(petta_translation, unit(_, _, Box, _)), Box = uses(_),
       obs_owner(Key, Owner), atom(Owner)
       -> ( ground(Value) -> Stored = Value ; copy_term(Value, Stored) ),
          arg(1, Box, Old),
@@ -56,6 +63,14 @@ observe(rule_dispatch(F, N), Value) :-
       -> rule_arg_types(F, N, ArgTypes),
          Value = expand(ArgTypes)
     ; Value = none ).
+% A declaration edit can change the scope of a lambda in another operand.
+observe(scope_held(F,N), Held) :-
+    ( observe(rule_dispatch(F,N), expand(some(Types))) ->
+        findall(I, (nth0(I,Types,T), T == 'Atom'), Held)
+    ; fun(F), A is N+1, applicable_declarations(F,N,A,Types), Types = [_|_],
+      maplist(initial_type_chain, Types, Chains)
+      -> Last is N-1, findall(I, (between(0,Last,I), held_by_all(Chains,I)), Held)
+    ; Held = [] ).
 observe(app_dispatch(F, N), Value) :-
     ( observe(rule_dispatch(F, N), expand(ArgTypes))
       -> Value = rule(ArgTypes)
@@ -171,6 +186,7 @@ program_changed(Symbols) :-
     forall(( member(F, Changed), atom(F) ), refresh_users(F, [])),
     refresh_users('$program', []).
 
+refresh_users(F, _) :- \+ translation_decision(F, _, _), !.
 refresh_users(F, Path) :-
     % Check each distinct decision once, even when thousands of callers share it.
     findall(G, ( translation_decision(F, Use, Key), \+ translation_use_valid(F, Use, Key),
