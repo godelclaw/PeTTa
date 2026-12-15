@@ -2,6 +2,7 @@
 :- use_module(library(terms), [term_factorized/3]).
 :- use_module(library(pairs), [group_pairs_by_key/2, pairs_values/2]).
 :- ensure_loaded(definitions).
+:- ensure_loaded(closures).
 
 %Pattern matching, structural and functional/relational constraints on arguments:
 constrain_args(X, X, []) :- (var(X); atomic(X)), !.
@@ -32,12 +33,16 @@ translate_clause([=, [F|Args], Body], (Head :- Conj), Constrain) :-
     length(Args, N),
     read_obs(body_mode(F,N), Mode),
     ( Mode == held -> BodyGoals = [], Out = Body
+    ; Mode = arrow(Type) -> translate_arrow(Body, Type, BodyGoals, Out)
     ; translate_expr(Body, BodyGoals, Out) ),
     append(Inputs, [Out], All),
     Head =.. [F|All],
     A is N+1, ( arity(F,A) -> true ; assertz(arity(F,A)) ),
-    append(Prefix, BodyGoals, Goals),
-    goals_list_to_conj(Goals, Conj).
+    append(Prefix, BodyGoals, Steps),
+    goals_list_to_conj(Steps, Code),
+    ( guarded_lambda(F,K,Contract), length(Bound,K), append(Bound,Parameters,Inputs)
+      -> guarded_call(Contract,Parameters,Out,Code,Conj)
+    ; Conj = Code ).
 
 callable_dispatch(F, N, Value) :-
     ( \+ fun(F)
@@ -371,17 +376,8 @@ translate_special_form(HV, T, GsH, Goals, Out, Evidence, Form) :-
              exclude(==(true), [ConjList], CleanConjs),
              append(GsH, CleanConjs, GsMid),
              append(GsMid, [include([XVar]>>(CondConj, CondGoal), L, Out)], Goals)
-        ; HV == '|->', T = [Args, Body] -> Form = special, next_lambda_name(F),
-                                           lambda_captures(Args, Body, FreeVars),
-                                           append(FreeVars, Args, FullArgs),
-                                           % compile clause with all bound + free vars
-                                           Lambda = [=, [F|FullArgs], Body],
-                                           install_lambda(Lambda, Clause),
-                                           maybe_print_compiled_clause(F, ['|->', Args, Body], Clause),
-                                           % emit closure capturing the environment (free vars)
-                                           ( FreeVars == [] -> Out = F
-                                                             ; Out = partial(F, FreeVars) ),
-                                           Goals = GsH
+        ; HV == '|->', T = [Args, Body] -> Form = special, Goals = GsH,
+                                           compile_lambda(Args,Body,none,Out)
         %--- Spaces ---:
         ; ( HV == 'add-atom' ; HV == 'remove-atom' ), T = [Space,Atom] -> Form = special,
                                                                    translate_expr(Space, G1, S),
@@ -636,8 +632,12 @@ value_type_matches(V, checked(T)) :-
       -> ('get-type'(V, T) -> true ; 'get-metatype'(V, T))
        ; ('get-type'(V, T) *-> true ; 'get-metatype'(V, T)) ).
 
-ground_type_check(V, T, (ground(V) -> ('get-type'(V, T) -> true ; 'get-metatype'(V, T))
-                                    ; unique_type_match(V, T))).
+% A numeric literal always has type Number. A symbol can also have that
+% type by declaration, so the general check is still required on a miss.
+ground_type_check(V, T, Goal) :-
+    Check = ( ground(V) -> ('get-type'(V,T) -> true ; 'get-metatype'(V,T))
+            ; unique_type_match(V,T) ),
+    ( T == 'Number' -> Goal = (number(V) -> true ; Check) ; Goal = Check ).
 
 unique_type_match(V, T) :-
     findall(V, ('get-type'(V, T) *-> true ; 'get-metatype'(V, T)), Vs0),
@@ -725,89 +725,6 @@ build_hyperpose_branches([E|Es], [(Goal, Res)|Bs]) :- translate_expr_to_conj(E, 
 %Runtime hyperpose path for variable/computed list arguments.
 hyperpose_runtime(Exprs, Out) :- is_list(Exprs),
                                  concurrent_and(member(Expr, Exprs), eval(Expr, Out)).
-
-% Each clause invocation gets fresh variables. Pass only cells shared with
-% the enclosing form into its generated head, in order of first free use.
-% An eval of run-time data has no enclosing source. Its free variables are
-% existing cells, even when unbound.
-:- use_module(library(assoc), [list_to_assoc/2, get_assoc/3]).
-
-lambda_captures(Args, Body, Captures) :-
-    lambda_free(Args, Body, Free),
-    ( Free == [] -> Captures = []
-    ; nb_current(petta_translation, unit(Head, Source, _, Locals))
-      -> ( var(Locals) -> unit_locals(Head, Source, Locals) ; true ),
-         exclude(scope_member(Locals), Free, Captures)
-    ; Captures = Free ).
-
-% Compute once per source unit, only if a lambda needs it. In this view a
-% lambda contributes each free variable once. Direct uses count twice so
-% that only a name private to one child lambda can be a singleton.
-unit_locals(Head, Source, Locals) :-
-    scope_view(Source, View, _),
-    term_singletons(unit(Head,Head,View), Singletons),
-    scope_set(Singletons, Locals).
-
-% Small sets are common. Index larger ones once, keeping the order of the
-% original variable list for the generated clause.
-scope_set([], empty) :- !.
-scope_set([X], one(X)) :- !.
-scope_set(Vars, many(Tree)) :-
-    maplist(scope_key, Vars, Keys), list_to_assoc(Keys, Tree).
-
-scope_key(V, V-true).
-scope_member(one(X), V) :- V == X.
-scope_member(many(Tree), V) :- get_assoc(V, Tree, _).
-
-lambda_free(Args, Body, Free) :-
-    scope_view(Body, View, _),
-    term_variables(View, All),
-    term_variables(Args, Params),
-    scope_set(Params, Bound), exclude(scope_member(Bound), All, Free).
-
-% Only executable lambda parameters shadow names. Quotation, stored data
-% and Atom inputs keep their original variables, even in lambda-shaped data.
-scope_view(Term, View, Found) :-
-    ( var(Term) -> View = cell(Term, Term)
-    ; Term = [H|T], is_list(T)
-      -> ( H == '|->', T = [Args,Body] -> Found = true, lambda_free(Args,Body,View)
-         ; (H == quote ; H == eval), T = [_] -> View = data(T,T)
-         ; (H == 'add-atom' ; H == 'remove-atom'), T = [S,A]
-           -> scope_view(S, SV, Found), View = stored(SV,A,A)
-         ; H == match, T = [S,P,B]
-           -> scope_view(S, SV, Found), scope_view(B, BV, Found), View = match(SV,P,P,BV)
-         ; scope_view(H, Op, Found),
-           maplist(scope_child(Nested), T, Views),
-           ( var(Nested) -> View = [Op|Views]
-           ; Found = true, scope_inputs(H, T, Views, Inputs), View = [Op|Inputs] ) )
-    ; View = Term ).
-
-scope_child(Found, Term, View) :- scope_view(Term, View, Found).
-
-scope_inputs(F, Args, Views, Inputs) :-
-    ( atom(F), length(Args, N), read_obs(scope_held(F,N), Held), Held \== []
-      -> scope_inputs(Args, Views, 0, Held, Inputs)
-    ; Inputs = Views ).
-
-scope_inputs([], [], _, _, []).
-scope_inputs([A|As], [V|Vs], I, Held, [X|Xs]) :-
-    ( Held = [I|Rest] -> X = data(A,A) ; X = V, Rest = Held ),
-    J is I+1, scope_inputs(As,Vs,J,Rest,Xs).
-
-%Generate a readable name, with a shared counter for lambdas compiled in workers:
-next_lambda_name(Name) :- flag(lambda_counter, Prev, Prev + 1),
-                          N is Prev + 1,
-                          format(atom(Candidate), 'lambda_~d', [N]),
-                          ( ( fun(Candidate) ; current_predicate(Candidate/_) )
-                            -> next_lambda_name(Name)
-                            ; Name = Candidate ).
-
-%The output type a declaration of F gives at a source arity:
-declared_output_type(F, Arity, OutType) :-
-    nonvar(OutType), declaration(F, Type),
-    is_list(Type), Type = [Arrow|Types], Arrow == (->),
-    TypeCount is Arity + 1, length(Types, TypeCount),
-    last(Types, DeclaredOut), DeclaredOut == OutType.
 
 %The key of a case with an Empty case runs once, and Empty only if the key yields no value. Soft-cut does exactly
 %this, but would make a cut inside the key local to it; so a key containing a cut instead records in a fresh

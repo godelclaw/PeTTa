@@ -99,6 +99,23 @@ returned a partial. For `(= (inc) (+ 1))`, write `((inc) 2)` to apply
 the result. To keep the call `(inc 2)`, write `(= (inc $x) (+ 1 $x))`
 and give any declaration the same inputs as the head.
 
+When all applicable declarations give the same concrete arrow as the
+result, PeTTa checks the returned function at invocation. For example,
+
+```metta
+(: make-adder (-> Number (-> Number Number)))
+(= (make-adder $k) (|-> ($x) (+ $k $x)))
+!(let $f (make-adder 7) ($f 2))
+!(collapse ((make-adder 7) "wrong"))
+```
+
+The first query gives `9`. The second gives `()` because the argument
+fails the Number check before the body runs. A literal lambda carries
+the checks in its generated clause. A computed callable without its own
+type can be returned as a checked partial. Its printed name can differ
+from the underlying function's name. These guards are dynamic. They do
+not infer polymorphic function types.
+
 ### List shape and term text
 
 `get-metatype` reports `Expression` for a finite outer list ending in `()`.

@@ -51,7 +51,7 @@ remember_obs(Key, Value) :-
 observe(program_generation, Gen) :-
     ( program_generation(Gen) -> true ; Gen = 0 ).
 observe(body_mode(F, N), Mode) :-
-    ( declared_output_type(F, N, 'Atom') -> Mode = held ; Mode = evaluated ).
+    ( declaration(F, _) -> declared_body_mode(F, N, Mode) ; Mode = evaluated ).
 observe(pattern_callable(F), IsCallable) :-
     ( fun(F) -> IsCallable = true ; IsCallable = false ).
 observe(rule_dispatch(F, N), Value) :-
@@ -141,9 +141,11 @@ assert_equation(Term, Clause, Uses, Ref) :-
     ( retract(no_equations_clause(F, A, Empty)) -> erase(Empty) ; true ),
     assertz(Clause, Ref), assertz(equation_arity(F, A, Ref)), record_translation(Ref, Term, Uses).
 
-install_lambda(Term, Clause) :- with_mutex(petta_definitions, transaction(
-    ( compile_equation(Term, Clause, Uses), assert_equation(Term, Clause, Uses, _),
-      Term = [=, [F|_], _], sync_function_arities(F) ) )).
+install_lambda(Term, K, Contract, Clause) :- with_mutex(petta_definitions, transaction(
+    ( Term = [=, [F|_], _],
+      ( Contract == none -> true ; assertz(guarded_lambda(F,K,Contract)) ),
+      compile_equation(Term, Clause, Uses), assert_equation(Term, Clause, Uses, _),
+      sync_function_arities(F) ) )).
 
 user_dynamic_head(F, A, H) :- current_predicate(F/A), functor(H, F, A),
     predicate_property(H, dynamic), \+ predicate_property(H, imported_from(_)).

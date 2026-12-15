@@ -240,6 +240,16 @@ get_type_candidate(X, _) :- var(X), !.
 get_type_candidate(X, T) :- string(X), !, T = 'String'.
 get_type_candidate(true, T) :- !, T = 'Bool'.
 get_type_candidate(false, T) :- !, T = 'Bool'.
+% Only an enforced arrow is evidence. Captures precede supplied arguments.
+get_type_candidate(F,T) :- atom(F), guarded_lambda(F,0,T).
+get_type_candidate(partial(F,Bound), T) :-
+    atom(F), guarded_lambda(F,K,Arrow), is_list(Bound),
+    length(Bound,N),
+    ( N =:= K -> T = Arrow
+    ; N > K, length(Captured,K), append(Captured,Supplied,Bound),
+      Arrow = [->|Types], same_length(Supplied,Used), append(Used,Remaining,Types),
+      Remaining = [_|_], maplist(type_spec,Used,Checks),
+      maplist(value_type_matches,Supplied,Checks), T = [->|Remaining] ).
 get_type_candidate(X, T) :- get_function_type(X,T).
 get_type_candidate(X, T) :- \+ get_function_type(X, _),
                             is_list(X),

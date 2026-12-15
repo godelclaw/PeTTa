@@ -136,4 +136,98 @@ test(flat_and_grouped_calls_can_select_different_equations) :-
              !((cl_select 7) 9)", Results),
     assertion(Results == [direct,16]).
 
+test(arrow_results_are_checked_where_the_maker_returns) :-
+    program("(: cl_direct (-> Number (-> Number Number)))
+             (= (cl_direct $k) (|-> ($x) (+ $k $x)))
+             (: cl_bound (-> Number (-> Number Number)))
+             (= (cl_bound $k) (let $f (|-> ($x) (+ $x $k)) $f))
+             (: cl_body (-> Number (-> Number Number)))
+             (= (cl_body $k) (let $y $k (|-> ($x) (+ $x $y))))
+             (: cl_add (-> Number (-> Number Number)))
+             (= (cl_add $k) (+ $k))
+             !(let $f (cl_direct 7) ($f 2))
+             !(let $f (cl_bound 7) ($f 2))
+             !((cl_body 7) 2)
+             !((cl_add 7) 2)",Results),
+    assertion(Results == [9,9,9,9]).
+
+test(reject_bad_input_before_entering_a_returned_function) :-
+    program("(: cl_guarded (-> Number (-> Number Number)))
+             (= (cl_guarded $n) (|-> ($x) (let $u (add-atom &self (cl_hit $x)) $n)))
+             !(collapse (let $f (cl_guarded 7) ($f bad)))
+             !(collapse (let $f (cl_guarded 7) ($f 2)))
+             !(collapse (match &self (cl_hit $v) $v))",Results),
+    assertion(Results == [[],[7],[2]]).
+
+test(reject_bad_return_wrong_arity_and_plain_data) :-
+    program("(: cl_bad (-> Number (-> Number Number)))
+             (= (cl_bad $n) (|-> ($x) bad))
+             (: cl_wide (-> Number (-> Number Number)))
+             (= (cl_wide $n) (|-> ($x $y) (+ $n $y)))
+             (: cl_data (-> Number (-> Number Number)))
+             (= (cl_data $n) $n)
+             !(collapse ((cl_bad 7) 2))
+             !(collapse (cl_wide 7))
+             !(collapse (cl_data 7))",Results),
+    assertion(Results == [[],[],[]]).
+
+test(existing_function_evidence_and_identity) :-
+    program("(: cl_num (-> Number Number)) (= (cl_num $n) $n)
+             (: cl_str (-> String String)) (= (cl_str $s) $s)
+             (: cl_pass (-> (-> Number Number) (-> Number Number)))
+             (= (cl_pass $f) $f)
+             (: cl_wrong (-> (-> Number Number))) (= (cl_wrong) cl_str)
+             !(== (cl_pass cl_num) cl_num)
+             !(collapse (cl_wrong))",Results),
+    assertion(Results == [true,[]]).
+
+test(guarded_partial_retains_its_remaining_type) :-
+    program("(: cl_sum (-> Number (-> Number Number Number)))
+             (= (cl_sum $k) (|-> ($x $y) (+ $k (+ $x $y))))
+             !(let $f (cl_sum 3) (let $g ($f 4) (get-type $g)))
+             !(let $f (cl_sum 3) (let $g ($f 4) ($g 5)))
+             !(collapse (let $f (cl_sum 3) (let $g ($f 4) ($g bad))))",Results),
+    assertion(Results == [[->,'Number','Number'],12,[]]).
+
+test(result_declaration_tracks_live_edits) :-
+    program("(= (cl_live $k) (|-> ($x) (+ $k $x)))
+             !(let $f (cl_live 7) (get-type $f))
+             !(add-atom &self (: cl_live (-> Number (-> Number Number))))
+             !(let $f (cl_live 7) (get-type $f))
+             !(let $f (cl_live 7) ($f 2))
+             !(remove-atom &self (: cl_live (-> Number (-> Number Number))))
+             !(let $f (cl_live 7) (get-type $f))",Results),
+    assertion(Results == ['%Undefined%',true,[->,'Number','Number'],9,true,'%Undefined%']).
+
+test(incompatible_partial_does_not_run_the_callee) :-
+    program("(: cl_text (-> String String String))
+             (= (cl_text $s $x) (let $u (add-atom &self cl_touched) $s))
+             (: cl_conflict (-> (-> Number Number)))
+             (= (cl_conflict) (cl_text \"a\"))
+             !(collapse (let $f (cl_conflict) ($f 1)))
+             !(collapse (match &self cl_touched cl_touched))
+             (: cl_compatible (-> (-> String String)))
+             (= (cl_compatible) (cl_text \"a\"))
+             !(let $f (cl_compatible) ($f \"b\"))", Results),
+    assertion(Results == [[],[],"a"]).
+
+test(one_type_variable_connects_captured_and_remaining_arguments) :-
+    program("(: cl_poly (-> $t $t $t))
+             (= (cl_poly $x $y) $y)
+             (: cl_bad_poly (-> (-> Number Number)))
+             (= (cl_bad_poly) (cl_poly \"a\"))
+             !(collapse (cl_bad_poly))
+             (: cl_good_poly (-> (-> Number Number)))
+             (= (cl_good_poly) (cl_poly 7))
+             !((cl_good_poly) 2)",Results),
+    assertion(Results == [[],2]).
+
+test(number_guard_retains_symbolic_evidence) :-
+    program("(: cl_n Number)
+             (: cl_numerical (-> (-> Number Number)))
+             (= (cl_numerical) (|-> ($x) $x))
+             !((cl_numerical) cl_n)
+             !(collapse ((cl_numerical) \"wrong\"))", Results),
+    assertion(Results == [cl_n,[]]).
+
 :- end_tests(closures).
