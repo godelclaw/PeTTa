@@ -24,12 +24,15 @@ git -C "$source_repo" commit -qam second
 second=$(git -C "$source_repo" rev-parse HEAD)
 git clone -q --bare "$source_repo" "$remote"
 
+# The runtime normally declares this registry before loading lib_import.
+load_import="dynamic(library_path/1),consult('$project_dir/lib/lib_import.pl')"
+
 run_import() {
     url=$1
     build=$2
     import_base=$3
     sha=$4
-    swipl -q -g "consult('$project_dir/lib/lib_import.pl'),'git-import!'('$url','$build','$import_base','$sha',true),halt"
+    swipl -q -g "$load_import,'git-import!'('$url','$build','$import_base','$sha',true),halt"
 }
 
 # Fresh non-tip checkout and build.
@@ -113,7 +116,7 @@ test "$(git -C "$fixture/concurrent/fixture" rev-parse HEAD)" = "$first"
 
 # Legacy URL-only behavior still clones a local deterministic remote.
 mkdir -p "$fixture/legacy"
-(cd "$fixture/legacy" && swipl -q -g "consult('$project_dir/lib/lib_import.pl'),'git-import!'('$remote',true),halt")
+(cd "$fixture/legacy" && swipl -q -g "$load_import,'git-import!'('$remote',true),halt")
 test -d "$fixture/legacy/repos/fixture/.git"
 
 echo "commit-pinned git-import tests passed"
