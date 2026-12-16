@@ -4,24 +4,21 @@
 :- ensure_loaded(definitions).
 :- ensure_loaded(closures).
 
-%Pattern matching, structural and functional/relational constraints on arguments:
-constrain_args(X, X, []) :- (var(X); atomic(X)), !.
-constrain_args([F, A, B], Out, Goals) :- nonvar(F),
-                                         F == cons,
-                                         constrain_args(A, A1, G1),
-                                         constrain_args(B, B1, G2),
-                                         Out = [A1|B1],
-                                         append(G1, G2, Goals), !.
-constrain_args([F|Args], Out, Goals) :- atom(F), !,
-                                        read_obs(pattern_callable(F), IsCallable),
-                                        ( IsCallable == true
-                                          -> translate_expr([F|Args], GoalsExpr, Out),
-                                             flatten(GoalsExpr, Goals)
-                                        ; constrain_list([F|Args], Out, Goals) ).
-constrain_args(In, Out, Goals) :- constrain_list(In, Out, Goals).
+% Scope analysis and pattern translation must agree on which subterms run.
+pattern_kind([F|Args], Kind) :- atom(F), !,
+    ( F == cons, Args = [_,_] -> Kind = cons
+    ; read_obs(pattern_callable(F), Callable),
+      ( Callable == true -> Kind = call ; Kind = data ) ).
+pattern_kind(_, data).
 
-constrain_list(In, Out, Goals) :- maplist(constrain_args, In, Out, NestedGoalsList),
-                                  flatten(NestedGoalsList, Goals), !.
+constrain_args(X, X, []) :- (var(X); atomic(X)), !.
+constrain_args(In, Out, Goals) :-
+    pattern_kind(In, Kind),
+    ( Kind == cons -> In = [cons,A,B], Out = [A1|B1],
+                      constrain_args(A, A1, G1), constrain_args(B, B1, G2),
+                      append(G1, G2, Goals)
+    ; Kind == call -> translate_expr(In, Code, Out), flatten(Code, Goals)
+    ; maplist(constrain_args, In, Out, Nested), flatten(Nested, Goals) ).
 
 % The equation head fixes the arity. A partial application in the result
 % is a value of this call. Re-entering the creator on each application would
@@ -32,17 +29,17 @@ translate_clause([=, [F|Args], Body], (Head :- Conj), Constrain) :-
     ; Inputs = Args, Prefix = [] ),
     length(Args, N),
     read_obs(body_mode(F,N), Mode),
-    ( Mode == held -> BodyGoals = [], Out = Body
-    ; Mode = arrow(Type) -> translate_arrow(Body, Type, BodyGoals, Out)
-    ; translate_expr(Body, BodyGoals, Out) ),
-    append(Inputs, [Out], All),
-    Head =.. [F|All],
+    ( Mode == held -> BodyGoals = [], Value = Body
+    ; Mode = arrow(Type) -> translate_arrow(Body, Type, BodyGoals, Value)
+    ; translate_expr(Body, BodyGoals, Value) ),
     A is N+1, ( arity(F,A) -> true ; assertz(arity(F,A)) ),
     append(Prefix, BodyGoals, Steps),
     goals_list_to_conj(Steps, Code),
     ( guarded_lambda(F,K,Contract), length(Bound,K), append(Bound,Parameters,Inputs)
-      -> guarded_call(Contract,Parameters,Out,Code,Conj)
-    ; Conj = Code ).
+      -> guarded_call(Contract,Parameters,Value,Code,Out,Conj)
+    ; Out = Value, Conj = Code ),
+    append(Inputs, [Out], All),
+    Head =.. [F|All].
 
 callable_dispatch(F, N, Value) :-
     ( \+ fun(F)

@@ -55,6 +55,42 @@ test(held_data_does_not_bind_parameters) :-
                     (match &self (cl_store $w) $w))))", Results),
     assertion(Results == [['|->',[1],1],['|->',[2],2]]).
 
+test(case_pattern_shares_cells_with_the_selected_closure) :-
+    program("!(let $f (case (quote (|-> (p) q))
+                       (((|-> ($a) $b) (|-> ($z) (pair $a $z)))))
+                ($f 1))
+             !(let $f (|-> ($x) (let $t $x $t)) (let $u ($f 1)
+                (case (quote (|-> (2) 2)) (((|-> ($t) $t) yes) ($_ no)))))", Results),
+    assertion(Results == [[pair,p,1],no]).
+
+test(lambda_in_a_head_constraint_has_private_locals) :-
+    program("(= (cl_twice $f) (pair ($f 1) ($f 2)))
+             (= (cl_pattern (cl_twice (|-> ($x) (let $y (+ $x 1) $y)))) ok)
+             !(cl_pattern (pair 2 3))
+             !(collapse (cl_pattern (pair 2 2)))", Results),
+    assertion(Results == [ok,[]]).
+
+test(case_constraints_follow_changes_to_callability) :-
+    program("(= (cl_select_pattern)
+                (case (pair (item 1 a) (item 2 b))
+                  (((cl_constraint (|-> ($x) (item $x $y))) yes) ($_ no))))
+             !(cl_select_pattern)
+             !(add-atom &self (= (cl_constraint $f) (pair ($f 1) ($f 2))))
+             !(cl_select_pattern)
+             !(remove-atom &self (= (cl_constraint $f) (pair ($f 1) ($f 2))))
+             !(cl_select_pattern)", Results),
+    assertion(Results == [no,true,yes,true,no]).
+
+test(generated_names_skip_literal_declarations) :-
+    flag(lambda_counter, Prev, Prev),
+    Next is Prev + 1,
+    format(string(Source),
+           "(: $proof (Member A B))
+            (: lambda_~d (-> Number Atom))
+            !(let $f (|-> ($x) (+ $x 1)) ($f 1))", [Next]),
+    program(Source, Results),
+    assertion(Results == [2]).
+
 test(changing_atom_demand_refreshes_scope) :-
     program("(= (cl_hold $x) $x)
              (= (cl_join $n) (let $f (|-> ($x) (let $t $x $t))
@@ -150,6 +186,44 @@ test(arrow_results_are_checked_where_the_maker_returns) :-
              !((cl_body 7) 2)
              !((cl_add 7) 2)",Results),
     assertion(Results == [9,9,9,9]).
+
+test(nested_arrow_delivers_a_typed_closure) :-
+    program("(: cl_make2 (-> Number (-> Number (-> Number Number))))
+             (= (cl_make2 $a) (|-> ($b) (|-> ($c) (+ $a (+ $b $c)))))
+             !(((cl_make2 1) 2) 3)
+             !(get-type ((cl_make2 1) 2))
+             !(collapse (((cl_make2 1) bad) 3))
+             !(collapse (((cl_make2 1) 2) bad))", Results),
+    assertion(Results == [6,[->,'Number','Number'],[],[]]).
+
+test(nested_arrow_checks_a_computed_callable_before_effects) :-
+    program("(: cl_factory (-> Number (-> Number (-> Number Number))))
+             (= (cl_factory $a)
+                (let $f (|-> ($b) (|-> ($c)
+                   (let $u (add-atom &self (cl_inner $c)) (+ $a (+ $b $c))))) $f))
+             !(collapse (((cl_factory 1) 2) bad))
+             !(collapse (((cl_factory 1) 2) 3))
+             !(collapse (match &self (cl_inner $x) $x))", Results),
+    assertion(Results == [[],[6],[3]]).
+
+test(nested_arrow_retains_partial_evidence_and_checks_results) :-
+    program("(: cl_staged (-> (-> Number (-> Number Number Number))))
+             (= (cl_staged) (|-> ($a) (|-> ($b $c) (+ $a (+ $b $c)))))
+             !(let $f (reduce (cl_staged)) (let $g ($f 1)
+                (let $h ($g 2) (pair (get-type $h) ($h 3)))))
+             !(collapse (let $g ((cl_staged) 1) (let $h ($g 2) ($h bad))))", Results),
+    assertion(Results == [[pair,[->,'Number','Number'],6],[]]).
+
+test(nested_arrow_rejects_bad_results_and_conflicting_evidence) :-
+    program("(: cl_text_inner (-> String String))
+             (= (cl_text_inner $s) $s)
+             (: cl_nested (-> (-> Number (-> Number Number))))
+             (= (cl_nested) (|-> ($n) (|-> ($x) bad)))
+             (: cl_bad_inner (-> (-> Number (-> Number Number))))
+             (= (cl_bad_inner) (|-> ($n) cl_text_inner))
+             !(collapse (((cl_nested) 1) 2))
+             !(collapse ((cl_bad_inner) 1))", Results),
+    assertion(Results == [[],[]]).
 
 test(reject_bad_input_before_entering_a_returned_function) :-
     program("(: cl_guarded (-> Number (-> Number Number)))

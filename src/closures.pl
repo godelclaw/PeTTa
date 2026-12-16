@@ -30,8 +30,9 @@ lambda_captures(Args, Body, Captures) :-
 % lambda contributes each free variable once. Direct uses count twice so
 % that only a name private to one child lambda can be a singleton.
 unit_locals(Head, Source, Locals) :-
+    ( Head = [_|Args] -> maplist(pattern_view(_), Args, Patterns) ; Patterns = [] ),
     scope_view(Source, View, _),
-    term_singletons(unit(Head,Head,View), Singletons),
+    term_singletons(unit(Patterns,View), Singletons),
     scope_set(Singletons, Locals).
 
 % Small sets are common. Index larger ones once, keeping the order of the
@@ -62,6 +63,9 @@ scope_view(Term, View, Found) :-
            -> scope_view(S, SV, Found), View = stored(SV,A,A)
          ; H == match, T = [S,P,B]
            -> scope_view(S, SV, Found), scope_view(B, BV, Found), View = match(SV,P,P,BV)
+         ; H == case, T = [Key,Cases], is_list(Cases)
+           -> scope_view(Key, KV, Found), maplist(case_view(Found), Cases, Arms),
+              View = case(KV,Arms)
          ; scope_view(H, Op, Found),
            maplist(scope_child(Nested), T, Views),
            ( var(Nested) -> View = [Op|Views]
@@ -69,6 +73,21 @@ scope_view(Term, View, Found) :-
     ; View = Term ).
 
 scope_child(Found, Term, View) :- scope_view(Term, View, Found).
+
+case_view(Found, Case, View) :-
+    ( nonvar(Case), Case = [Pattern,Body]
+      -> pattern_view(Found, Pattern, PV), scope_view(Body, BV, Found),
+         View = arm(PV,BV)
+    ; scope_view(Case, View, Found) ).
+
+% A lambda-shaped pattern is data. A lambda in a callable constraint runs.
+pattern_view(Found, Pattern, View) :-
+    ( var(Pattern) -> View = cell(Pattern,Pattern)
+    ; is_list(Pattern) ->
+        pattern_kind(Pattern, Kind),
+        ( Kind == call -> scope_view(Pattern, View, Found)
+        ; maplist(pattern_view(Found), Pattern, View) )
+    ; View = Pattern ).
 
 scope_inputs(F, Args, Views, Inputs) :-
     ( atom(F), length(Args, N), read_obs(scope_held(F,N), Held), Held \== []
@@ -84,7 +103,7 @@ scope_inputs([A|As], [V|Vs], I, Held, [X|Xs]) :-
 next_lambda_name(Name) :- flag(lambda_counter, Prev, Prev + 1),
                           N is Prev + 1,
                           format(atom(Candidate), 'lambda_~d', [N]),
-                          ( ( fun(Candidate) ; current_predicate(Candidate/_) )
+                          ( ( fun(Candidate) ; current_predicate(Candidate/_) ; declaration(Candidate, _) )
                             -> next_lambda_name(Name)
                             ; Name = Candidate ).
 
@@ -95,9 +114,11 @@ declared_body_mode(F,N,Mode) :-
     findall(T, (declaration(F,Row), is_list(Row), Row = [Op|Ts],
                 Op == (->), length(Ts,A), last(Ts,T)), Results),
     ( member(T,Results), T == 'Atom' -> Mode = held
-    ; sort(Results,[Arrow]), ground(Arrow), is_list(Arrow), Arrow = [->,_|_]
+    ; sort(Results,[Arrow]), concrete_arrow(Arrow)
       -> Mode = arrow(Arrow)
     ; Mode = evaluated ).
+
+concrete_arrow(Type) :- ground(Type), is_list(Type), Type = [->,_|_].
 
 % Enforce an arrow on the callable, without running it at creation.
 % For a literal lambda put the same checks in the generated clause itself.
@@ -116,14 +137,18 @@ adapter_for(Type,F) :-
     Type = [->,_|More], same_length(More,Args),
     next_lambda_name(F),
     append(Args,[Out],All), Head =.. [F,Callable|All],
-    guarded_call(Type,Args,Out,reduce([Callable|Args],Out),Conj),
+    guarded_call(Type,Args,Value,reduce([Callable|Args],Value),Out,Conj),
     assertz((Head :- Conj)), register_fun(F),
     assertz(guarded_lambda(F,1,Type)), assertz(arrow_adapter(Type,F)).
 
-guarded_call([->|Types], Args, Out, Body, Conj) :-
+% If the body itself returns a function, deliver its guarded value. Resolve
+% the next adapter during compilation so applying the closure installs no code.
+guarded_call([->|Types], Args, Value, Body, Out, Conj) :-
     append(Domains,[Range],Types),
     maplist(contract_goal,Args,Domains,Checks),
-    contract_goal(Out,Range,Return),
+    ( concrete_arrow(Range)
+      -> adapter_for(Range, Adapter), Return = guard_return(Adapter,Value,Out)
+    ; Out = Value, contract_goal(Value,Range,Return) ),
     append(Checks,[Body,Return],Goals),
     goals_list_to_conj(Goals,Conj).
 
