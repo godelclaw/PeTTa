@@ -16,4 +16,3 @@
 (= (count-once $x) (change-state! &longer-count (+ 1 (get-state &longer-count))))
 !(count-once a)
 !(test (get-state &longer-count) 1)
-

@@ -217,7 +217,7 @@ member_alpha(X, [_|T]) :- member_alpha(X, T).
                                                             ; 'intersection-atom'(T, B, Out) ).
 
 %%% Type system: %%%
-get_function_type([F|Args], T) :- nonvar(F), declared_row(F, [->|Ts]),
+get_function_type([F|Args], T) :- nonvar(F), match('&self', [':',F,[->|Ts]], _, _),
                                   append(As,[T0],Ts),
                                   checked_args(As, Args, As1, Args1),
                                   T = T0,
@@ -237,24 +237,18 @@ checked_args([A|As], [X|Xs], Bs, Ys) :- ( A == '%Undefined%' -> Bs = Bs1, Ys = Y
 %An intrinsic kind is chosen before the requested type is compared:
 get_type_candidate(X, T) :- number(X), !, T = 'Number'.
 get_type_candidate(X, _) :- var(X), !.
+get_type_candidate(partial(F, [_|Supplied]), T) :- atom(F), arrow_adapter_for([->|Ts], F), !,
+                                                   same_length(Supplied, Used), append(Used, Rest, Ts), Rest = [_|_],
+                                                   maplist([V, U]>>(type_check(V, U, G), call(G)), Supplied, Used),
+                                                   T = [->|Rest].
 get_type_candidate(X, T) :- string(X), !, T = 'String'.
 get_type_candidate(true, T) :- !, T = 'Bool'.
 get_type_candidate(false, T) :- !, T = 'Bool'.
-% Only an enforced arrow is evidence. Captures precede supplied arguments.
-get_type_candidate(F,T) :- atom(F), guarded_lambda(F,0,T).
-get_type_candidate(partial(F,Bound), T) :-
-    atom(F), guarded_lambda(F,K,Arrow), is_list(Bound),
-    length(Bound,N),
-    ( N =:= K -> T = Arrow
-    ; N > K, length(Captured,K), append(Captured,Supplied,Bound),
-      Arrow = [->|Types], same_length(Supplied,Used), append(Used,Remaining,Types),
-      Remaining = [_|_], maplist(type_spec,Used,Checks),
-      maplist(value_type_matches,Supplied,Checks), T = [->|Remaining] ).
 get_type_candidate(X, T) :- get_function_type(X,T).
 get_type_candidate(X, T) :- \+ get_function_type(X, _),
                             is_list(X),
                             maplist('get-type', X, T).
-get_type_candidate(X, T) :- declared_row(X, T).
+get_type_candidate(X, T) :- match('&self', [':',X,T], T, _).
 'get-metatype'(X, 'Variable') :- var(X), !.
 'get-metatype'(X, 'Grounded') :- number(X), !.
 'get-metatype'(X, 'Grounded') :- string(X), !.
@@ -331,7 +325,7 @@ eval(C, Out) :- translate_expr(C, Goals, Out),
                 call_goals(Goals).
 
 call_goals([]).
-call_goals([G|Gs]) :- call(G),
+call_goals([G|Gs]) :- call(G), 
                       call_goals(Gs).
 
 %%% Higher-Order Functions: %%%
@@ -350,8 +344,7 @@ call_goals([G|Gs]) :- call(G),
 
 %%% Prolog interop: %%%
 argv(K, Arg) :- current_prolog_flag(argv, Argv), nth0(K, Argv, A), ( atom_number(A, N) -> Arg = N ; Arg = A ).
-import_prolog_function(N, true) :- with_mutex(petta_definitions,
-                                     transaction((register_fun(N), program_changed([N])))).
+import_prolog_function(N, true) :- register_fun(N).
 'Predicate'([F|Args], Term) :- Term =.. [F|Args].
 callPredicate(G, true) :- call(G).
 assertzPredicate(G, true) :- assertz(G).
@@ -436,41 +429,21 @@ importer_helper(Space, File) :-
          import_once(Space, CanonPath, load_metta_file(CanonPath, _, Space)) ).
 
 :- dynamic translator_rule/1.
-%A rule rewrites applications when they are translated, so code translated with or
-%without it is translated again:
-'add-translator-rule!'(HV, true) :- must_be(atom, HV),
-                                    with_mutex(petta_definitions, transaction(
-                                        ( translator_rule(HV)
-                                          -> true
-                                        ; assertz(translator_rule(HV)),
-                                          program_changed([HV]) ))).
+'add-translator-rule!'(HV, true) :- ( translator_rule(HV)
+                                      -> true ; assertz(translator_rule(HV)) ).
 
-'remove-translator-rule!'(HV, true) :- must_be(atom, HV),
-                                       with_mutex(petta_definitions, transaction(
-                                           ( retract(translator_rule(HV))
-                                             -> program_changed([HV])
-                                           ; true ))).
+'remove-translator-rule!'(HV, true) :- retractall(translator_rule(HV)).
 
 %%% Registration: %%%
 :- dynamic fun/1, arity/2.
+register_fun(N) :- fun(N), !.
 %Arities are registered in ascending order: the order current_predicate/1
 %enumerates them in depends on how many atoms the process created before.
-register_fun(N) :- ( fun(N) -> Existing = true ; Existing = false, assertz(fun(N)) ),
-                   findall(Arity, native_predicate_arity(N, Arity), Arities0),
+register_fun(N) :- assertz(fun(N)),
+                   findall(Arity, (current_predicate(N/Arity), \+ (current_op(_, _, N), Arity =< 2)), Arities0),
                    sort(Arities0, Arities),
-                   ( (Existing == false ; Arities \= []), \+ native_function(N)
-                     -> assertz(native_function(N)) ; true ),
                    forall(member(Arity, Arities),
-                          ( (retract(no_equations_clause(N, Arity, R)) -> erase(R) ; true),
-                            (native_arity(N, Arity) -> true ; assertz(native_arity(N, Arity))),
-                            (arity(N, Arity) -> true ; assertz(arity(N, Arity))) )).
-
-native_predicate_arity(F, A) :- current_predicate(F/A), \+ (current_op(_, _, F), A =< 2),
-    functor(H, F, A),
-    ( user_dynamic_head(F, A, H)
-      -> once((clause(H, _, R), \+ translated_from(R, _), \+ no_equations_clause(F, A, R)))
-    ; predicate_property(H, foreign)
-    ; predicate_property(H, number_of_clauses(K)), K > 0 ).
+                          (arity(N, Arity) -> true ; assertz(arity(N, Arity)))).
 :- maplist(register_fun, [superpose, empty, let, 'let*', '+','-','*','/', '%', min, max, 'change-state!', 'get-state', 'bind!',
                           '<','>','@<', '@>', '==', '!=', '=', '=?', '<=', '>=', '@<=', '@>=', and, or, xor, implies, not, sqrt, exp, log, cos, sin,
                           'first-from-pair', 'second-from-pair', 'car-atom', 'cdr-atom', 'unique-atom', 'alpha-unique-atom',
