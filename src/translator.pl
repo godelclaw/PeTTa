@@ -37,7 +37,7 @@ translate_clause(Input, (Head :- BodyConj), ConstrainArgs) :-
                                                   ; declared_arrow_result(F, N, Type)
                                                  -> translate_expr(BodyExpr, GoalsValue, Value),
                                                     arrow_adapter(Type, _),
-                                                    append(GoalsValue, [arrow_result(Type, Value, Out)], GoalsBody)
+                                                    append(GoalsValue, [checked_result(Type, Value, Out)], GoalsBody)
                                                   ; translate_expr(BodyExpr, GoalsBody, Out) ),
                                                append(Args1, [Out], FinalArgs),
                                                Head =.. [F|FinalArgs],
@@ -511,11 +511,14 @@ typed_functioncall(Fun, TypeChains, T, GsH, IsPartial, Bound, TypeEvidence, Out,
     translate_args_chain(T, 0, GroundChains, RemainingChains, CapturedChains, Seen1, SeenFinal, GsT, AVs0, FinalChains),
     ( IsPartial -> append(Bound, AVs0, AVs) ; AVs = AVs0 ),
     append(GsH, CapturedGoals, HeadGoals), append(HeadGoals, GsT, Inner),
-    ( Complete == false -> Extra = []
+    ( Complete == false -> Extra = [], Result = Out
      ; forall(member(chain(_, OutSpec), Chains0), unchecked_spec(OutSpec))
-       -> Extra = []
-       ; Extra = [output_chains_accept(Out, SeenFinal, FinalChains)] ),
-    build_call_or_partial(Fun, AVs, Out, Inner, Extra, GoalsList),
+       -> Extra = [], Result = Out
+     % A structured result type or a type variable can describe a returned function.
+     ; member(chain(_, checked(OutputType)), Chains0), \+ atomic(OutputType)
+       -> Extra = [output_chains_accept(Result, SeenFinal, FinalChains, Out)]
+       ; Result = Out, Extra = [output_chains_accept(Out, SeenFinal, FinalChains)] ),
+    build_call_or_partial(Fun, AVs, Result, Out, Inner, Extra, GoalsList),
     goals_list_to_conj(GoalsList, Goal),
     ( Complete == false
       -> Evidence = evidence(Out, FinalChains, SeenFinal)
@@ -656,17 +659,25 @@ keep_unique_chains([C|Cs], Context, Seen, Unique) :-
     ( New == true -> Unique = [C|Rest] ; Unique = Rest ),
     keep_unique_chains(Cs, Context, Seen, Rest).
 
+% Fixed atomic result types can only filter a value. One witness suffices on ground inputs.
 output_chains_accept(Out, SeenAVs, Chains) :-
     ( ground(Out), ground(SeenAVs)
       -> ( member(chain(_, OutSpec), Chains),
            value_type_matches(Out, OutSpec) -> true )
-       ; OutAVs = Out-SeenAVs,
-         findall(OutAVs,
-                 ( member(chain(_, OutSpec), Chains),
-                   value_type_matches(Out, OutSpec) ),
-                 OutAVs0),
-         unique_chains([], OutAVs0, UniqueOutAVs),
-         member(OutAVs, UniqueOutAVs) ).
+       ; output_chains_accept(Out, SeenAVs, Chains, Out) ).
+
+% A check can wrap a returned function. Keep distinct answers once per body
+% result, preserving sharing between the returned value and its inputs.
+output_chains_accept(Result, SeenAVs, Chains, Out) :-
+    ( Chains = [chain(_, Spec)], ground(Result), ground(SeenAVs)
+      -> once(output_value(Spec, Result, Out))
+       ; Answer = Result-SeenAVs-Out,
+         findall(Answer, ( member(chain(_, Spec), Chains), output_value(Spec, Result, Out) ), Answers),
+         unique_chains([], Answers, Unique),
+         member(Answer, Unique) ).
+
+output_value(checked(T), Result, Out) :- \+ atomic(T), !, checked_result(T, Result, Out).
+output_value(Spec, Value, Value) :- value_type_matches(Value, Spec).
 
 value_type_matches(_, atom) :- !.
 value_type_matches(_, unchecked) :- !.
@@ -695,7 +706,7 @@ typed_functioncall_branch(Fun, TypeChain, T, GsH, Out, BranchGoal) :-
        -> Extra = [], Result = Out
      ; arrow_type(OutType), arity(Fun, CallArity)
        -> arrow_adapter(OutType, _),
-          Extra = [arrow_result(OutType, Result, Out)]
+          Extra = [checked_result(OutType, Result, Out)]
      ; Extra = [('get-type'(Out, OutType) *-> true ; 'get-metatype'(Out, OutType))], Result = Out ),
     build_call_or_partial(Fun, AVsTmp, Result, Out, InnerTmp, Extra, GoalsList),
     goals_list_to_conj(GoalsList, BranchGoal).
@@ -714,7 +725,8 @@ declared_arrow_result(F, N, Type) :-
     sort(Rs, [Type]),
     arrow_type(Type).
 
-arrow_result(Type, Value, Out) :-
+checked_result(Type, Value, Out) :-
+    arrow_type(Type), !,
     ( get_type_candidate(Value, _)
       -> once(get_type_candidate(Value, Type)), Out = Value
        ; Type = [->|Ts], length(Ts, Arity),
@@ -725,6 +737,7 @@ arrow_result(Type, Value, Out) :-
            partial_has_type(Base, Bound, Ts) ),
          arrow_adapter(Type, Adapter),
          Out = partial(Adapter, [Value]) ).
+checked_result(T, Value, Value) :- value_type_matches(Value, checked(T)).
 
 %A partial application of a declared function has what a declaration at that arity leaves after
 %the bound arguments. The bound arguments' types stay open to backtracking until all of them agree:
@@ -752,7 +765,7 @@ install_arrow_adapter(Type, F) :- Type = [->|Ts],
                                   maplist(type_check, Args, InTypes, Checks),
                                   ( arrow_type(OutType) -> arrow_adapter(OutType, _),
                                                            Apply = reduce([Callable|Args], Result),
-                                                           OutCheck = arrow_result(OutType, Result, Out)
+                                                           OutCheck = checked_result(OutType, Result, Out)
                                                          ; Apply = reduce([Callable|Args], Out),
                                                            type_check(Out, OutType, OutCheck) ),
                                   append(Checks, [Apply, OutCheck], Goals),
