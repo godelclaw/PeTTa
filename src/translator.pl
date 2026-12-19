@@ -14,7 +14,8 @@ constrain_args([F|Args], Var, Goals) :- atom(F),
                                         fun(F), !,
                                         translate_expr([F|Args], GoalsExpr, Var),
                                         flatten(GoalsExpr, Goals).
-constrain_args(In, Out, Goals) :- maplist(constrain_args, In, Out, NestedGoalsList),
+constrain_args(In, Out, Goals) :- ( In = [F|_] -> note_not_called(F) ; true ),
+                                  maplist(constrain_args, In, Out, NestedGoalsList),
                                   flatten(NestedGoalsList, Goals), !.
 
 %Flatten (= Head Body) MeTTa function into Prolog Clause. The equation is the source
@@ -40,8 +41,6 @@ translate_clause(Input, (Head :- BodyConj), ConstrainArgs) :-
                                                   ; translate_expr(BodyExpr, GoalsBody, Out) ),
                                                append(Args1, [Out], FinalArgs),
                                                Head =.. [F|FinalArgs],
-                                               length(FinalArgs, CompiledArity),
-                                               (arity(F, CompiledArity) -> true ; assertz(arity(F, CompiledArity))),
                                                append(GoalsPrefix, GoalsBody, Goals),
                                                goals_list_to_conj(Goals, BodyConj).
 
@@ -51,10 +50,75 @@ translating(Unit, Goal) :- ( nb_current(petta_translation, Previous) -> true ; P
                                               ( Previous == '$absent' -> nb_delete(petta_translation)
                                                                        ; nb_linkval(petta_translation, Previous) )).
 
-%Record atoms compiled as plain symbol heads, so late function registrations can be flagged:
-:- dynamic symbol_head/1.
-note_symbol_head(HV) :- atom(HV), \+ symbol_head(HV), !, assertz(symbol_head(HV)).
-note_symbol_head(_).
+%A symbol that is applied before it is defined is stored as data. We note which functions do that,
+%and translate them again when the symbol becomes a function or takes another number of arguments:
+:- dynamic translated_from/2, not_called/2, translated_once/1.
+note_not_called(Symbol) :- ( atom(Symbol), nb_current(equation_of, F), F \== [], \+ not_called(Symbol, F)
+                             -> assertz(not_called(Symbol, F)) ; true ).
+
+% Succeeds only for a newly registered arity.
+register_new_arity(F, Arity) :- \+ arity(F, Arity), assertz(arity(F, Arity)),
+                                ( fun(F) -> true ; assertz(fun(F)) ),
+                                answer_with_expression(F, Arity).
+
+%A function without equations answers with the expression, as long as it has no clauses from Prolog:
+:- dynamic without_equations/3.
+answer_with_expression(F, Arity) :- ( no_other_clause(F, Arity), \+ without_equations(F, Arity, _)
+                                      -> N is Arity - 1,
+                                         length(Args, N),
+                                         append([F|Args], [[F|Args]], Fact),
+                                         Head =.. Fact,
+                                         catch(( assertz((Head :- no_other_clause(F, Arity)), Ref),
+                                                 assertz(without_equations(F, Arity, Ref)) ),
+                                               error(permission_error(_, _, _), _), true) %Prolog protects this name.
+                                       ; true ).
+no_other_clause(F, Arity) :- functor(Head, F, Arity),
+                             \+ ( catch(clause(Head, _, Ref), error(_, _), fail), \+ without_equations(F, Arity, Ref) ).
+
+% A rule can expand only with code at this arity. Its placeholder
+% would expand into the same expression indefinitely.
+rule_ready(F, Arity) :-
+    ( current_predicate(F/Arity), \+ (without_equations(F, Arity, _), no_other_clause(F, Arity))
+      -> true ; note_not_called(F), fail ).
+
+%Add an equation to its function. If a translator rule does this while another function is translated,
+%that one keeps its translation, so that the rule adds the equation only once:
+add_equation(Term, Clause) :- Term = [=, [F|Args], _],
+                              length([_|Args], Arity),
+                              ( register_new_arity(F, Arity) -> translate_users_again([F]) ; true ),
+                              ( nb_current(equation_of, User), User \== [] -> assertz(translated_once(User)) ; true ),
+                              translate_equation(Term, Clause),
+                              store_clause(Term, Clause),
+                              ( retract(without_equations(F, Arity, Ref))
+                                -> erase(Ref), ( translator_rule(F) -> translate_users_again([F]) ; true )
+                                 ; true ),
+                              forall(metta_on_function_changed(F), true).
+translate_equation(Term, Clause) :- ( nb_current(equation_of, Outer) -> true ; Outer = [] ),
+                                    copy_term(Term, Copy),
+                                    Copy = [=, [F|_], _],
+                                    b_setval(equation_of, F),
+                                    once(translate_clause(Copy, Clause)),
+                                    b_setval(equation_of, Outer).
+store_clause(Term, Clause) :- assertz(Clause, Ref),
+                              assertz(translated_from(Ref, Term)).
+
+translate_users_again([]) :- !.
+translate_users_again(Names) :-
+    findall(User, ( member(F, Names), retract(not_called(F, User)), \+ translated_once(User) ), All),
+    list_to_set(All, Users),
+    forall(member(User, Users), with_mutex(petta_definitions, translate_again(User))).
+
+%The clauses are replaced in one step, and keep their order:
+translate_again(F) :- findall(Ref-Term, ( Term = [=, [F|_], _], translated_from(Ref, Term) ), Equations),
+                      pairs_keys_values(Equations, Refs, Terms),
+                      ( catch(maplist(translate_equation, Terms, Clauses), error(_, _), fail)
+                        -> in_transaction(maplist(replace_clause, Refs, Terms, Clauses)),
+                           forall(metta_on_function_changed(F), true)
+                        ; format(user_error, "Warning: ~w cannot be translated again, it keeps its earlier translation.~n", [F]) ).
+replace_clause(Ref, Term, Clause) :- ( erase(Ref) -> retractall(translated_from(Ref, _)), store_clause(Term, Clause)
+                                                   ; true ). %It was removed meanwhile.
+%SWI-Prolog keeps clauses of a nested transaction when the outer one fails, so this does not nest:
+in_transaction(Goal) :- ( current_transaction(_) -> call(Goal) ; transaction(Goal) ).
 
 %Print compiled clause:
 maybe_print_compiled_clause(_, _, _) :- silent(true), !.
@@ -89,7 +153,7 @@ reduce([F|Args], Out) :- nonvar(F), atom(F), fun(F)
                          -> % --- Case 1: callable predicate ---
                             length(Args, N),
                             Arity is N + 1,
-                            ( current_predicate(F/Arity) , \+ (current_op(_, _, F), Arity =< 2)
+                            ( arity(F, Arity)
                               -> resolve_memoization(F, Args, Out, Goal),
                                  catch(call(Goal), _, fail)
                             ; incomplete_application_kind(F, Arity, partial)
@@ -139,7 +203,9 @@ translate_expr([H0|T0], Goals, Out, Evidence) :-
         safe_rewrite_streamops([H0|T0],[H|T]),
         translate_expr(H, GsH, HV, HeadEvidence),
         %--- Translator rules ---:
-        ( nonvar(HV), translator_rule(HV) -> ( catch(match('&self', [':', HV, TypeChain], TypeChain, TypeChain), _, fail)
+        ( atom(HV), translator_rule(HV) -> once(length([HV|T], RuleArity)) ; RuleArity = none ),
+        ( RuleArity \== none, rule_ready(HV, RuleArity)
+                                          -> ( catch(match('&self', [':', HV, TypeChain], TypeChain, TypeChain), _, fail)
                                                -> TypeChain = [->|Xs],
                                                   append(ArgTypes, [_], Xs),
                                                   translate_args_by_type(T, ArgTypes, GsT, T1)
@@ -287,7 +353,6 @@ translate_expr([H0|T0], Goals, Out, Evidence) :-
                                            append(FreeVars, Args, FullArgs),
                                            % compile clause with all bound + free vars
                                            translate_clause([=, [F|FullArgs], Body], Clause),
-                                           %translate_clause records arities; keep the function marker idempotent.
                                            ( fun(F) -> true ; assertz(fun(F)) ),
                                            assertz(Clause),
                                            format(atom(Label), "metta lambda (~w)", [F]),
@@ -348,14 +413,18 @@ translate_expr([H0|T0], Goals, Out, Evidence) :-
                                                       ; Out = ['Error', Exception])),
           append(Inner, [Goal], Goals)
         %--- Automatic 'smart' dispatch, translator deciding when to create a predicate call, data list, or dynamic dispatch: ---
-        ; translate_args(T, GsT, AVs),
+        % Leave declared inputs to translate_args_by_type. A preliminary
+        % pass would run translator rules even inside held Atom arguments.
+        ; ( nonvar(HV), declared_head(HV, TypeChains)
+            -> is_of_type(list_or_partial_list, T), once(length(T, _)), AVs = T, GsT = [], Deferred = true
+             ; translate_args(T, GsT, AVs), Deferred = false ),
           append(GsH, GsT, Inner),
-          %Known function => direct call:
+          % A rule in an operand can have defined a previously unknown head.
           ( is_list(AVs),
             ( atom(HV), fun(HV), Fun = HV, Bound = [], AllAVs = AVs, IsPartial = false
             ; compound(HV), HV = partial(Fun, Bound), append(Bound,AVs,AllAVs), IsPartial = true
             ) % Check for type definition [:,HV,TypeChain]
-            -> findall(TypeChain, catch(match('&self', [':', Fun, TypeChain], TypeChain, TypeChain), _, fail), TypeChains),
+            -> ( Deferred == true -> true ; declarations(Fun, TypeChains) -> true ; TypeChains = [] ),
                list_to_set(TypeChains, DeclaredChains),
                length(AllAVs, InputArity),
                exclude(type_chain_too_short(InputArity), DeclaredChains, LongEnoughChains),
@@ -365,12 +434,17 @@ translate_expr([H0|T0], Goals, Out, Evidence) :-
                   ; UniqueTypeChains = LongEnoughChains ),
                ( UniqueTypeChains \= []
                  -> ( incomplete_application_kind(Fun, Arity, ApplicationKind), ApplicationKind == overapplied
-                      -> append(GsH, [throw_function_overapplication(Fun, InputArity)], Goals)
+                      -> note_not_called(Fun), append(GsH, [throw_function_overapplication(Fun, InputArity)], Goals)
                        ; typed_functioncall(Fun, UniqueTypeChains, T, GsH, IsPartial, Bound, HeadEvidence, Out, Goal, Evidence),
                          Goals = [Goal] )
+              ; Deferred == true
+                -> % No declaration fits. Translate only the new arguments, leaving bound values alone.
+                   translate_args(T, ArgGoals, Args), append(GsH, ArgGoals, CallGoals),
+                   append(Bound, Args, Inputs),
+                   build_call_or_partial(Fun, Inputs, Out, CallGoals, [], Goals)
               ; build_call_or_partial(Fun, AllAVs, Out, Inner, [], Goals))
           %Literals (numbers, strings, etc.), known non-function atom => data:
-          ; ( atomic(HV), \+ atom(HV) ; atom(HV), \+ fun(HV) ) -> note_symbol_head(HV),
+          ; ( atomic(HV), \+ atom(HV) ; atom(HV), \+ fun(HV) ) -> note_not_called(HV),
                                                                   Out = [HV|AVs],
                                                                   Goals = Inner
           %The head is already translated; re-evaluation would run quoted data.
@@ -380,17 +454,34 @@ translate_expr([H0|T0], Goals, Out, Evidence) :-
         %Other expressions conservatively recheck captured values.
         ( var(Evidence) -> Evidence = none ; true ) ).
 
-%Generate actual function call or partial if arity not complete:
-build_call_or_partial(Fun, AVs, Out, Inner, Extra, Goals) :- length(AVs, N),
-                                                             Arity is N + 1,
-                                                             ( arity(Fun, Arity)
-                                                               -> resolve_memoization(Fun, AVs, Out, Goal),
-                                                                  append(Inner, [Goal|Extra], Goals)
-                                                                ; incomplete_application_kind(Fun, Arity, partial)
-                                                               -> Out = partial(Fun, AVs),
-                                                                  append(Inner, Extra, Goals)
-                                                                ; append(Inner, [throw_function_overapplication(Fun, N)], Goals)
-                                                             ).
+declared_head(F, Types) :- atom(F), fun(F), declarations(F, Types).
+declared_head(partial(F, _), Types) :- declarations(F, Types).
+
+declarations(F, Types) :-
+    once(space_call('&self'(':', F, _))),
+    findall(C, catch(match('&self', [':', F, C], C, C), _, fail), Types),
+    Types \== [].
+
+% Decide whether there is a body at call entry. Its own effects can
+% remove the last equation before the result check runs.
+build_call_or_partial(Fun, AVs, Out, Inner, Extra, Goals) :-
+    build_call_or_partial(Fun, AVs, Out, Out, Inner, Extra, Goals).
+
+% A result check can wrap the value returned by the body. Only a body call writes Result.
+build_call_or_partial(Fun, AVs, Result, Out, Inner, Extra, Goals) :-
+    length(AVs, N), Arity is N + 1,
+    ( arity(Fun, Arity)
+      -> ( without_equations(Fun, Arity, _) -> note_not_called(Fun) ; true ), %It may become a translator rule.
+         resolve_memoization(Fun, AVs, Result, Goal),
+         ( Extra = [Check]
+           -> Action = ( without_equations(Fun, Arity, _), no_other_clause(Fun, Arity)
+                        -> Out = [Fun|AVs] ; Goal, Check )
+            ; Action = Goal ),
+         append(Inner, [Action], Goals)
+    ; note_not_called(Fun), incomplete_application_kind(Fun, Arity, partial)
+      -> Out = partial(Fun, AVs), append(Inner, Extra, Goals)
+    ; append(Inner, [throw_function_overapplication(Fun, N)], Goals)
+    ).
 
 %A declaration with fewer inputs than the call has arguments does not describe that call:
 type_chain_too_short(N, TypeChain) :- is_list(TypeChain), TypeChain = [Arrow|Xs], Arrow == (->),
@@ -606,7 +697,7 @@ typed_functioncall_branch(Fun, TypeChain, T, GsH, Out, BranchGoal) :-
        -> arrow_adapter(OutType, _),
           Extra = [arrow_result(OutType, Result, Out)]
      ; Extra = [('get-type'(Out, OutType) *-> true ; 'get-metatype'(Out, OutType))], Result = Out ),
-    build_call_or_partial(Fun, AVsTmp, Result, InnerTmp, Extra, GoalsList),
+    build_call_or_partial(Fun, AVsTmp, Result, Out, InnerTmp, Extra, GoalsList),
     goals_list_to_conj(GoalsList, BranchGoal).
 
 %A concrete arrow declared as a function's result is a contract on the returned function.

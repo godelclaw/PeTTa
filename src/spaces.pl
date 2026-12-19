@@ -27,16 +27,9 @@ remove_sexp(Space, Atom, Removed) :- ( var(Atom) -> instantiation_error(Atom)
                                                           ; Removed = false ).
 
 %Add a function atom:
-'add-atom'(Space, Term, true) :- Term = [=,[FAtom|W],_], atom(FAtom), !,
+'add-atom'(Space, Term, true) :- Term = [=,[FAtom|_],_], atom(FAtom), !,
                                  add_sexp(Space, Term),
-                                 register_fun(FAtom),
-                                 length(W, N),
-                                 Arity is N + 1,
-                                 assertz(arity(FAtom,Arity)),
-                                 once(translate_clause(Term, Clause)),
-                                 assertz(Clause, Ref),
-                                 assertz(translated_from(Ref, Term)),
-                                 metta_on_function_changed(FAtom),
+                                 add_equation(Term, Clause),
                                  maybe_print_compiled_clause("added function", Term, Clause).
 
 %Add an atom to the space:
@@ -46,15 +39,15 @@ remove_sexp(Space, Atom, Removed) :- ( var(Atom) -> instantiation_error(Atom)
 'remove-atom'(_, Term, _) :- Term = [=,[F|_],_], var(F), !, instantiation_error(F).
 
 %%Remove a function atom:
-'remove-atom'(Space, Term, Removed) :- Term = [=,[F|_],_], atom(F), !,
+'remove-atom'(Space, Term, Removed) :- Term = [=,[F|Args],_], atom(F), !,
                                        remove_sexp(Space, Term, Removed),
-                                       findall(Ref, translated_from(Ref, Term), Refs),
-                                       forall(member(Ref, Refs), erase(Ref)),
+                                       findall(Ref-Arity, ( translated_from(Ref, Term), length([_|Args], Arity) ), Equations),
+                                       forall(member(Ref-_, Equations), erase(Ref)),
                                        retractall(translated_from(_, Term)),
-                                       metta_on_function_changed(F),
-                                       ( \+ ( current_predicate(F/A), functor(H2, F, A), clause(H2, _, _) )
-                                         -> retractall(fun(F)), metta_on_function_removed(F)
-                                         ; true ).
+                                       forall(member(_-Arity, Equations), answer_with_expression(F, Arity)),
+                                       forall(metta_on_function_changed(F), true),
+                                       ( translated_from(_, [=, [F|_], _])
+                                         -> true ; retractall(translated_once(F)), forall(metta_on_function_removed(F), true) ).
 
 %Remove all same atoms:
 'remove-atom'(Space, Term, Removed) :- remove_sexp(Space, Term, Removed).
