@@ -437,6 +437,9 @@ translate_expr([H0|T0], Goals, Out, Evidence) :-
                       -> note_not_called(Fun), append(GsH, [throw_function_overapplication(Fun, InputArity)], Goals)
                        ; typed_functioncall(Fun, UniqueTypeChains, T, GsH, IsPartial, Bound, HeadEvidence, Out, Goal, Evidence),
                          Goals = [Goal] )
+              ; % An impossible call keeps just the head goals before the error.
+                \+ arity(Fun, Arity), \+ incomplete_application_kind(Fun, Arity, partial)
+                -> build_call_or_partial(Fun, AllAVs, Out, GsH, [], Goals)
               ; Deferred == true
                 -> % No declaration fits. Translate only the new arguments, leaving bound values alone.
                    translate_args(T, ArgGoals, Args), append(GsH, ArgGoals, CallGoals),
